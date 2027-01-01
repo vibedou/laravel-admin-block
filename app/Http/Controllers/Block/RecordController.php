@@ -146,46 +146,52 @@ class RecordController extends BaseController
     public function sellRecording(Request $request)
     {
         $user = $this->user->user();
-        $id = $request->input('id');
+        $id = (int) $request->input('id');
 
-        $where = [
-            'id' => $id,
-            'uid' => $user->id,
-            'winbidding' => 1,
-            'userhave' => 1,
-            'transfer_status' => 0
-        ];
-        $recording = Recording::with(["card"])->where($where)->first();
+        try {
+            \DB::transaction(function () use ($user, $id) {
+                $recording = Recording::where([
+                    'id' => $id,
+                    'uid' => $user->id,
+                    'winbidding' => 1,
+                    'userhave' => 1,
+                    'transfer_status' => 0
+                ])->lockForUpdate()->first();
 
-        if ($recording == null) {
-            return $this->error("找不到该记录");
+                if ($recording == null) {
+                    throw new \RuntimeException("找不到该记录");
+                }
+                if ($this->adoptedButtion($recording)) {
+                    throw new \RuntimeException("24小时之内无法提前销售");
+                }
+
+                $sell = CardSell::where([
+                    'recording_id' => $recording->id,
+                    'uid' => $user->id,
+                    'card_id' => $recording->card_id,
+                    'is_sale' => 1,
+                ])->lockForUpdate()->first();
+                if ($sell != null) {
+                    return;
+                }
+
+                CardSell::NoCardSellSale([
+                    'uid' => $user->id,
+                    'card_id' => $recording->card_id,
+                    'recording_id' => $recording->id,
+                    'price' => $recording->price,
+                ]);
+
+                Recording::where('id',$recording->id)->update([
+                    'transfer_status' => 1
+                ]);
+                //收益转存
+                User::CurrencyChange($user->id, "credit2", $recording->price, "合约收益转存");
+            });
+        } catch (\Exception $e) {
+            return $this->error($e->getMessage() ?: '发布失败');
         }
-        if ($this->adoptedButtion($recording)) {
-            return $this->error("24小时之内无法提前销售");
-        }
-        $sell = CardSell::where([
-            'recording_id' => $recording->id,
-            'uid' => $user->id,
-            'card_id' => $recording->card_id,
-            'is_sale' => 1,
-        ])->first();
 
-        if ($sell != null) {
-            return $this->success("已提交过了");
-        }
-        // 会员提现出售 需审核
-        CardSell::NoCardSellSale([
-            'uid' => $user->id,
-            'card_id' => $recording->card_id,
-            'recording_id' => $recording->id,
-            'price' => $recording->price,
-        ]);
-
-        Recording::where('id',$recording->id)->update([
-            'transfer_status' => 1
-        ]);
-        //收益转存
-        User::CurrencyChange($user->id, "credit2", $recording->price, "合约收益转存");
         return $this->success("发布成功");
 
     }

@@ -175,7 +175,7 @@ class CreditController extends BaseController
 
         if ($request->ajax()) {
             $inputs = $request->only(['number', 'cardid', 'credit']);
-            $credit = $inputs['credit'];
+            $credit = $inputs['credit'] ?? '';
             try {
                 $amount = (float) ($inputs['number'] ?? 0);
                 if (!in_array($credit, array_keys($okcredit), true)) {
@@ -184,50 +184,56 @@ class CreditController extends BaseController
                 if ($amount <= 0) {
                     return $this->error("出售数量必须大于0");
                 }
-                if ((float) $user->$credit < $amount) {
-                    return $this->error(CreditChinese($credit)."资产不足");
-                }
                 $card = $this->blockService->GetCardBetweentWorth($amount,$inputs['cardid']);
                 if($card == null){
                     return $this->error("找不到对应的");
                 }
 
-                $find = Recording::where([
-                    'card_id'=>$card->id,
-                    'uid'=>$user->id,
-                    'type'=>$type,
-                    'ymd'=>Carbon::now()->format('Ymd'),
-                ])->first();
+                \DB::transaction(function () use ($user, $credit, $amount, $card, $type) {
+                    $lockedUser = User::where('id', $user->id)->lockForUpdate()->first();
+                    if (!$lockedUser) {
+                        throw new \RuntimeException('用户不存在');
+                    }
+                    if ((float) $lockedUser->$credit < $amount) {
+                        throw new \RuntimeException(CreditChinese($credit)."资产不足");
+                    }
+                    $find = Recording::where([
+                        'card_id'=>$card->id,
+                        'uid'=>$user->id,
+                        'type'=>$type,
+                        'ymd'=>Carbon::now()->format('Ymd'),
+                    ])->lockForUpdate()->first();
+                    if($find != null){
+                        throw new \RuntimeException("您今天已经提交过了");
+                    }
 
-                if($find != null){
-                    return $this->error("您今天已经提交过了");
-                }
-                $remark = CreditChinese($credit)."资产出售将转化为【" . $card->name ."】";
-                User::CurrencyChange($user->id, $credit, -$amount, $remark);
-                $recording = Recording::InsertRecording($card->toArray(),[
-                    'release_uid' => 0,
-                    'uid' => $user->id,
-                    'batch_id' => 0,
-                    'deduct_credit'=>$credit,
-                    'deduct_amount'=>$amount,
-                    'price'=>$amount,
-                    'type' => $type,
-                    'winbidding' => 1,
-                    'winbidding_at'=>Carbon::now(),
-                    'userhave' => 1,
-                    'userhave_at'=>Carbon::now(),
-                    'transfer_status' => 1,
-                ]);
-                //发布需要审核
-                CardSell::NoCardSellSale([
-                    'uid'=>$user->id,
-                    'card_id' => $inputs['cardid'],
-                    'recording_id'=>$recording->id,
-                    'price' => $amount,
-                ]);
+                    $remark = CreditChinese($credit)."资产出售将转化为【" . $card->name ."】";
+                    User::CurrencyChange($user->id, $credit, -$amount, $remark);
+                    $recording = Recording::InsertRecording($card->toArray(),[
+                        'release_uid' => 0,
+                        'uid' => $user->id,
+                        'batch_id' => 0,
+                        'deduct_credit'=>$credit,
+                        'deduct_amount'=>$amount,
+                        'price'=>$amount,
+                        'type' => $type,
+                        'winbidding' => 1,
+                        'winbidding_at'=>Carbon::now(),
+                        'userhave' => 1,
+                        'userhave_at'=>Carbon::now(),
+                        'transfer_status' => 1,
+                    ]);
+                    CardSell::NoCardSellSale([
+                        'uid'=>$user->id,
+                        'card_id' => $card->id,
+                        'recording_id'=>$recording->id,
+                        'price' => $amount,
+                    ]);
+                });
+
                 return $this->success("提交成功",route("block.credit.history",['credit'=>$credit]));
             } catch (\Exception $e) {
-                return $this->error($e->getMessage());
+                return $this->error($e->getMessage() ?: '提交失败');
             }
         }
         return View::make("credit.sell", ['okcredit' => $okcredit]);
