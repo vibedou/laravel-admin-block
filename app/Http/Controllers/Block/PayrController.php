@@ -19,42 +19,68 @@ class PayrController extends BaseController
      */
     public function Recording(Request $request)
     {
-        $id = $request->input('id');
-        $user = $this->user->user()->toArray();
+        $id = (int) $request->input('id');
+        $user = $this->user->user();
         $recording = Recording::with(['card', 'releaseuser', 'user'])->where("id", $id)->first();
-
-        if ($recording['releaseuser']['id']) {
-            $recording['releaseuseridentity'] = $this->identity($recording['releaseuser']['id'], true);
+        if ($recording == null) {
+            if ($request->ajax()) {
+                return $this->error("记录不存在");
+            }
+            abort(404);
         }
+
+        // 仅买家可提交支付凭证
+        if ((int) $recording->uid !== (int) $user->id) {
+            if ($request->ajax()) {
+                return $this->error("无权操作");
+            }
+            abort(403);
+        }
+
+        if ($recording->releaseuser) {
+            $recording['releaseuseridentity'] = $this->identity($recording->releaseuser->id, true);
+        }
+
         $review = RecordingPayReview::where([
             'recording_id' => $id,
-            'from_uid' => $recording['releaseuser']['id'],
-            'uid' => $user['id'],
-        ])->first();
+            'from_uid' => $recording->release_uid,
+            'uid' => $user->id,
+        ])->orderByDesc('id')->first();
         if ($review != null) {
-
             $reviewarr = $review->toArray();
             $reviewarr['image'] = $this->blockService->FullImage($reviewarr['image']);
             $recording['reviewarr'] = $reviewarr;
         }
-        if ($request->ajax() && $recording) {
-            $image = $request->input("filepath");
-            if ($review == null) {
-                RecordingPayReview::create([
-                    'recording_id' => $id,
-                    'from_uid' => $recording['releaseuser']['id'],
-                    'uid' => $user['id'],
-                    'price' => $recording['price'],
-                    'image' => $image,
-                ]);
-            } else {
-                RecordingPayReview::where([
-                    'id' => $review->id,
-                ])->update([
-                    'image' => $image,
-                    'status' => 0,
-                    'fail_reason' => ""
-                ]);
+
+        if ($request->ajax()) {
+            $image = trim((string) $request->input("filepath"));
+            if ($image === '') {
+                return $this->error("请先上传支付截图");
+            }
+            try {
+                \DB::transaction(function () use ($id, $user, $recording, $image) {
+                    $review = RecordingPayReview::where([
+                        'recording_id' => $id,
+                        'from_uid' => $recording->release_uid,
+                        'uid' => $user->id,
+                    ])->lockForUpdate()->orderByDesc('id')->first();
+                    if ($review == null) {
+                        RecordingPayReview::create([
+                            'recording_id' => $id,
+                            'from_uid' => $recording->release_uid,
+                            'uid' => $user->id,
+                            'price' => $recording->price,
+                            'image' => $image,
+                        ]);
+                    } else {
+                        $review->image = $image;
+                        $review->status = 0;
+                        $review->fail_reason = '';
+                        $review->save();
+                    }
+                });
+            } catch (\Exception $e) {
+                return $this->error($e->getMessage() ?: '提交失败');
             }
             return $this->success("提交成功", route("block.record.adopt"));
         }
@@ -62,7 +88,7 @@ class PayrController extends BaseController
     }
 
     public function appeal(Request $request){
-        $id=$request->get("id");
+        $id = (int) $request->get("id");
         $user = $this->user->user();
         // 别人中标 但是 没有拥有
         $infirst = Recording::with(['user'])->where([
@@ -73,16 +99,12 @@ class PayrController extends BaseController
             'userhave'=>0
         ])->first();
         if($infirst != null){
-            $infirst->userphone = $infirst->user->phone;
+            $infirst->userphone = $infirst->user ? $infirst->user->phone : '';
             $appeal = RecordingAppeal::where([
                 'recording_id'=>$id,
                 'complaint_uid'=>$user->id,
-            ])->first();
-            if($appeal != null){
-                $infirst->appeal = $appeal->reason;
-            }else{
-                $infirst->appeal = "";
-            }
+            ])->orderByDesc('id')->first();
+            $infirst->appeal = $appeal ? $appeal->reason : "";
             $infirstArr = $infirst->toArray();
         }else{
             $infirstArr = [
@@ -94,13 +116,39 @@ class PayrController extends BaseController
             ];
         }
         if($request->ajax()){
-            $reason = $request->input("reason");
-            $appeal= RecordingAppeal::create([
-                'recording_id'=>$id,
-                'complaint_uid'=>$user->id,
-                'accused_uid'=>$infirst->uid,
-                'reason'=>$reason
-            ]);
+            $reason = trim((string) $request->input("reason"));
+            if ($reason === '') {
+                return $this->error("申诉原因未填写");
+            }
+            try {
+                \DB::transaction(function () use ($id, $user, $reason) {
+                    $recording = Recording::where([
+                        'id'=>$id,
+                        'winbidding' => 1,
+                        'release_uid'=>$user->id,
+                        'transfer_status'=>0,
+                        'userhave'=>0
+                    ])->lockForUpdate()->first();
+                    if ($recording == null) {
+                        throw new \RuntimeException('记录不存在或不可申诉');
+                    }
+                    $exists = RecordingAppeal::where([
+                        'recording_id'=>$id,
+                        'complaint_uid'=>$user->id,
+                    ])->lockForUpdate()->first();
+                    if ($exists) {
+                        return;
+                    }
+                    RecordingAppeal::create([
+                        'recording_id'=>$id,
+                        'complaint_uid'=>$user->id,
+                        'accused_uid'=>$recording->uid,
+                        'reason'=>$reason
+                    ]);
+                });
+            } catch (\Exception $e) {
+                return $this->error($e->getMessage() ?: '提交失败');
+            }
             return $this->success("提交成功");
         }
         return View::make("payr.appeal",['recording'=>$infirstArr]);
@@ -114,9 +162,23 @@ class PayrController extends BaseController
      */
     public function Recordingdetail(Request $request)
     {
-        $id = $request->input('id');
-        $user = $this->user->user()->toArray();
-        $recording = Recording::with(['card', 'releaseuser', 'user'])->where("id", $id)->first()->toArray();
+        $id = (int) $request->input('id');
+        $user = $this->user->user();
+        $recordingModel = Recording::with(['card', 'releaseuser', 'user'])->where("id", $id)->first();
+        if ($recordingModel == null) {
+            if ($request->ajax()) {
+                return $this->error("记录不存在");
+            }
+            abort(404);
+        }
+        if ((int) $recordingModel->release_uid !== (int) $user->id) {
+            if ($request->ajax()) {
+                return $this->error("无权操作");
+            }
+            abort(403);
+        }
+
+        $recording = $recordingModel->toArray();
         $review = RecordingPayReview::where([
             'recording_id' => $id,
         ])->orderBy("id", "desc")->first();
@@ -126,9 +188,12 @@ class PayrController extends BaseController
             $recording['reviewarr'] = $reviewarr;
         }
 
-        if ($request->ajax() && $recording) {
+        if ($request->ajax()) {
+            if (!$review) {
+                return $this->error("暂无支付凭证");
+            }
             $method = $request->input("method");
-            if (!in_array($method, ['fail', 'pass'])) {
+            if (!in_array($method, ['fail', 'pass'], true)) {
                 return $this->error("提交数据有误");
             }
             return $this->$method($review->id);
