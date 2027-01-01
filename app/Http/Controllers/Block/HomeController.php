@@ -220,6 +220,17 @@ class HomeController extends BaseController
                         return ['error' => '您已经领取过了', 'data' => $existing];
                     }
 
+                    // 已预约且已进入批次，视为已参与
+                    $reservedJoined = Recording::where([
+                        'card_id' => $card['id'],
+                        'uid' => $user->id,
+                        'ymd' => $ymd,
+                        'type' => 1,
+                    ])->where('batch_id', '>', 0)->lockForUpdate()->first();
+                    if ($reservedJoined != null) {
+                        return ['error' => '您已经领取过了', 'data' => $reservedJoined];
+                    }
+
                     $cycle = $carbon->format("YmdH") . "-" . $card['id'];
                     $batchid = Batche::installOneId($cycle);
 
