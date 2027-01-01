@@ -136,36 +136,55 @@ if (!function_exists("SendCode")) {
 if (!function_exists("SendSMS")) {
     function SendSMS($phone, $content)
     {
-        if (mb_strlen($phone) != 11) {
-            \Illuminate\Support\Facades\Log::error("SendSMS " . $phone . " ERROR: Length is not 11");
+        $phone = trim((string) $phone);
+        if (!preg_match('/^1\d{10}$/', $phone)) {
+            \Illuminate\Support\Facades\Log::warning("SendSMS invalid phone", ['phone' => $phone]);
             return 0;
         }
-//        $conf = [
-//            'sign' => "",
-//            'account' => '',
-//            'password' => ''
-//        ];
-        $conf= \App\Models\Config::GetKeyValue("BLOCK17INTCNSMS","value");
-        $client = new \GuzzleHttp\Client();
-        $resp = $client->request("POST", "http://www.17int.cn/xxsmsweb/smsapi/send.json", [
-            'headers' => [
-                'Content-Type: application/json'
-            ],
-            'json' => [
-                'account' => $conf['account'],
-                'password' => strtoupper(md5($conf['password'])),
-                'mobile' => $phone,
-                'content' => "【{$conf['sign']}】" . $content,
-                'requestId' => '523491875',
-                'extno' => ''
-            ]
-        ]);
-        $content = $resp->getBody()->getContents();
-        $apiArr = json_decode($content, true);
-        if ($apiArr['errorCode'] != 'ALLSuccess') {
-            \Illuminate\Support\Facades\Log::error("SendSMS " . $phone . " ERROR:" . $content);
+
+        $conf = \App\Models\Config::GetKeyValue("BLOCK17INTCNSMS", "value");
+        if (!is_array($conf) || empty($conf['account']) || empty($conf['password']) || empty($conf['sign'])) {
+            \Illuminate\Support\Facades\Log::warning("SendSMS config missing", ['phone' => $phone]);
             return 0;
         }
-        return 1;
+
+        try {
+            $client = new \GuzzleHttp\Client([
+                'timeout' => 5,
+                'connect_timeout' => 3,
+                'http_errors' => false,
+            ]);
+            $resp = $client->request("POST", "https://www.17int.cn/xxsmsweb/smsapi/send.json", [
+                'headers' => [
+                    'Content-Type' => 'application/json',
+                    'Accept' => 'application/json',
+                ],
+                'json' => [
+                    'account' => $conf['account'],
+                    'password' => strtoupper(md5($conf['password'])),
+                    'mobile' => $phone,
+                    'content' => "【{$conf['sign']}】" . $content,
+                    'requestId' => (string) (microtime(true) * 10000) . random_int(100, 999),
+                    'extno' => ''
+                ]
+            ]);
+            $body = (string) $resp->getBody();
+            $apiArr = json_decode($body, true);
+            if (!is_array($apiArr) || ($apiArr['errorCode'] ?? '') !== 'ALLSuccess') {
+                \Illuminate\Support\Facades\Log::warning("SendSMS failed", [
+                    'phone' => $phone,
+                    'status' => $resp->getStatusCode(),
+                    'body' => $body,
+                ]);
+                return 0;
+            }
+            return 1;
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning("SendSMS exception", [
+                'phone' => $phone,
+                'error' => $e->getMessage(),
+            ]);
+            return 0;
+        }
     }
 }

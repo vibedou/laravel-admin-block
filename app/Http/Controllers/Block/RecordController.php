@@ -111,30 +111,34 @@ class RecordController extends BaseController
      */
     public function confirmadoption(Request $request)
     {
-        $id = $request->input("id");
+        $id = (int) $request->input("id");
         $user = $this->user->user();
-        $recording = Recording::where([
-            'id' => $id,
-            'uid' => $user->id,
-            'winbidding' => 1,
-            'userhave' => 0,
-        ])->first();
-        if ($recording == null) {
-            return $this->error("找不到记录");
+        try {
+            $result = \DB::transaction(function () use ($id, $user) {
+                $recording = Recording::where([
+                    'id' => $id,
+                    'uid' => $user->id,
+                    'winbidding' => 1,
+                    'userhave' => 0,
+                ])->lockForUpdate()->first();
+                if ($recording == null) {
+                    throw new \RuntimeException("找不到记录");
+                }
+                if ($recording->release_uid) {
+                    return ['redirect' => route("block.payr.recording", ['id' => $recording->id])];
+                }
+                $recording->userhave = 1;
+                $recording->userhave_at = Carbon::now();
+                $recording->save();
+                return ['ok' => true];
+            });
+        } catch (\Exception $e) {
+            return $this->error($e->getMessage() ?: '操作失败');
         }
-        if ($recording->release_uid) {
-            return $this->success("跳转支付", route("block.payr.recording", ['id' => $recording->id]));
+
+        if (!empty($result['redirect'])) {
+            return $this->success("跳转支付", $result['redirect']);
         }
-        //没有发布人id就直接拥有
-        Recording::where([
-            'id' => $id,
-            'uid' => $user->id,
-            'winbidding' => 1,
-            'userhave' => 0,
-        ])->update([
-            'userhave' => 1,
-            'userhave_at' => Carbon::now(),
-        ]);
         return $this->success("没有付款人id 自动拥有");
     }
 

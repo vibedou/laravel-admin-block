@@ -143,21 +143,26 @@ class PayrController extends BaseController
      */
     public function fail($review_id)
     {
-        $re = RecordingPayReview::where([
-            "id" => $review_id,
-            'status' => 0
-        ])->first();
-        if ($re == null) {
-            return $this->error("操作失败1");
-        }
-        $reason = request()->input("reason");
-        if (!$reason) {
+        $reason = trim((string) request()->input("reason"));
+        if ($reason === '') {
             return $this->error("原因未填写");
         }
-        RecordingPayReview::where('id', $review_id)->update([
-            'status' => 2,
-            'fail_reason' => $reason
-        ]);
+        try {
+            \DB::transaction(function () use ($review_id, $reason) {
+                $re = RecordingPayReview::where([
+                    "id" => $review_id,
+                    'status' => 0
+                ])->lockForUpdate()->first();
+                if ($re == null) {
+                    throw new \RuntimeException("操作失败1");
+                }
+                $re->status = 2;
+                $re->fail_reason = $reason;
+                $re->save();
+            });
+        } catch (\Exception $e) {
+            return $this->error($e->getMessage() ?: '操作失败');
+        }
         return $this->success("操作成功");
     }
 
@@ -168,21 +173,32 @@ class PayrController extends BaseController
      */
     function pass($review_id)
     {
-        $re = RecordingPayReview::where([
-            "id" => $review_id,
-            'status' => 0
-        ])->first();
+        try {
+            \DB::transaction(function () use ($review_id) {
+                $re = RecordingPayReview::where([
+                    "id" => $review_id,
+                    'status' => 0
+                ])->lockForUpdate()->first();
+                if ($re == null) {
+                    throw new \RuntimeException("操作失败1");
+                }
 
-        if ($re == null) {
-            return $this->error("操作失败1");
+                $recording = Recording::where('id', $re->recording_id)->lockForUpdate()->first();
+                if ($recording == null) {
+                    throw new \RuntimeException("记录不存在");
+                }
+
+                Recording::where('id', $re['recording_id'])->update([
+                    'userhave' => 1,
+                    'userhave_at' => Carbon::now(),
+                ]);
+                RecordingPayReview::where('id', $review_id)->update([
+                    'status' => 1
+                ]);
+            });
+        } catch (\Exception $e) {
+            return $this->error($e->getMessage() ?: '操作失败');
         }
-        Recording::where('id', $re['recording_id'])->update([
-            'userhave' => 1,
-            'userhave_at' => Carbon::now(),
-        ]);
-        RecordingPayReview::where('id', $review_id)->update([
-            'status' => 1
-        ]);
         return $this->success("转让成功");
     }
 
