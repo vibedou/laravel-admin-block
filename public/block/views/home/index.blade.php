@@ -110,30 +110,86 @@
 
 
         <script>
-
+            var cardTimers = {};
+            var listRefreshTimer = null;
+            var serverTimeOffset = 0; // 本地时间与服务端时间差（秒）
 
             window.onload = function () {
                 //列表加载
                 renderAjax();
                 //公告加载
                 onloadannouncement();
+                // 定时刷新，避免卡片库存/状态过期（无需手动刷新）
+                listRefreshTimer = setInterval(function () {
+                    if ($("#popupinfo").is(":visible")) return;
+                    renderAjax(true);
+                }, 10000);
             }
 
-            function renderAjax() {
+            document.addEventListener('visibilitychange', function () {
+                if (!document.hidden && !$("#popupinfo").is(":visible")) {
+                    renderAjax(true);
+                }
+            });
+
+            function clearCardTimers() {
+                Object.keys(cardTimers).forEach(function (k) {
+                    clearInterval(cardTimers[k]);
+                });
+                cardTimers = {};
+            }
+
+            function nowServerTs() {
+                return Math.floor(Date.now() / 1000) + serverTimeOffset;
+            }
+
+            function renderAjax(silent) {
                 $.ajax({
                     url: "{{route("block.home.doindex")}}",
                     type: "POST",
                     data: {"page": 1},
                     success: function (res) {
                         if (res.code) {
-                            renderHtml(res.data.cardlist)
+                            if (res.data && res.data.server_time) {
+                                serverTimeOffset = parseInt(res.data.server_time, 10) - Math.floor(Date.now() / 1000);
+                            }
+                            var cards = (res.data && (res.data.cards || res.data.cardlist)) || [];
+                            clearCardTimers();
+                            $(".piglist").html('');
+                            renderHtml(cards);
                         }
                     },
                     error: function () {
-                        layerinfo("码农正在努力修复中");
+                        if (!silent) layerinfo("码农正在努力修复中");
                     }
-
                 });
+            }
+
+            function getStatusInfo(item) {
+                // 后端兜底状态 + 前端按服务端时间实时计算（减少刷新依赖）
+                var begin = parseInt(item.begin_time_int, 10) || 0;
+                var end = parseInt(item.end_time_int, 10) || 0;
+                var now = nowServerTs();
+                var bDiff = begin - now;
+                var eDiff = now - end;
+                var status = 1;
+                if (now < begin) {
+                    status = bDiff <= 90 ? 2 : 1;
+                } else if (now <= end) {
+                    status = (parseInt(item.cardsell_id, 10) || 0) > 0 ? 3 : 4;
+                } else {
+                    status = 4;
+                }
+                if ((item.reserved || item.winning) && status !== 4) {
+                    status = (now >= begin && now <= end) ? 3 : 5;
+                }
+                return {
+                    index: item.id,
+                    status: status,
+                    begin_diff: bDiff,
+                    end_diff: eDiff,
+                    cardsell_id: item.cardsell_id || 0
+                };
             }
 
 
@@ -160,93 +216,136 @@
             }
 
 
-            function renderHtml(datalist) {
-                if (datalist.length > 0) {
-                    var html = "";
-                    $.each(datalist, function (index, item) {
-                        html += '<div class="box" id="pig_level_' + item.id + '">'
-                            + '<div class="background-block"></div>'
-                            + '<div class="pigimg"> <img src="' + item.pic + '" alt="' + item.name + '"></div>'
-                            + '<div class="info fs22">'
-                            + item.htmlinfo
-                            // + '  <div>价值:<span>' + item.min_worth_price + '-' + item.max_worth_price + '</span></div>'
-                            // + '  <div>领养时间:<span>' + item.begin_time + '-' + item.end_time + '</span></div>'
-                            // + '  <div>预约/即抢领养积分:<span>' + item.reserve_price + '/' + item.adopt_price + '</span></div>'
-                            // + '  <div>智能合约收益:<span>' + item.profit_day + '天/' + item.profit_rate + '%</span></div>'
-                            // + '  <div>等级:<span>' + item.levelname + '</span></div>'
-                            // +'  <div>可挖DTC:<span>10枚</span></div>'
-                            // +'  <div>可挖成就点:<span>30点</span></div>'
-                            + '</div>'
-                            + '<div class="game_btn" data-cardsellid="'+item.cardsell_id+'"> ' + btn_style(item.statusinfo) + '</div>'
-                            + '<div class="name-box"><span class="goods-name fs34 fw_b">' + item.name + '</span></div>'
-                            // + '<a class="rule-box" ><img src="/block/images/rule_info.png"><span class="text">详情</span></a>'
-                            + '</div>'
-                    });
-                    $(".piglist").append(html);
-                }
+            function esc(v) {
+                return String(v == null ? '' : v)
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;')
+                    .replace(/'/g, '&#39;');
+            }
+            function fmtNum(v) {
+                var n = parseFloat(v);
+                if (isNaN(n)) return v;
+                return (Math.round(n * 100) / 100).toFixed(2);
+            }
+            function renderCardInfo(item) {
+                var value = fmtNum(item.min_worth_price) + '~' + fmtNum(item.max_worth_price);
+                var timeRange = esc(item.begin_time) + '-' + esc(item.end_time);
+                var score = fmtNum(item.reserve_price) + '/' + fmtNum(item.adopt_price);
+                var profit = esc(item.profit_day) + '天/' + esc(item.profit_rate) + '%';
+                var level = esc(item.levelname || '');
+                var bestow1 = (item.bestow1 == null ? 0 : item.bestow1);
+                var bestow3 = (item.bestow3 == null ? 0 : item.bestow3);
+                return ''
+                    + '<div>价值:<span>' + value + '</span></div>'
+                    + '<div>领养时间:<span>' + timeRange + '</span></div>'
+                    + '<div>预约/即抢领养积分:<span>' + score + '</span></div>'
+                    + '<div>智能合约收益:<span>' + profit + '</span></div>'
+                    + '<div>等级:<span>' + level + '</span></div>'
+                    + '<div>可挖USDT:<span>' + esc(bestow1) + '</span></div>'
+                    + '<div>可挖DTC:<span>' + esc(bestow3) + '</span></div>';
             }
 
-            function btn_style(statusinfo) {
-                var html = '<div class=""><i class="weui-loading"></i></div>';
+            function renderHtml(datalist) {
+                if (!datalist || datalist.length === 0) {
+                    $(".piglist").html('<div class="fs24 color_9" style="text-align:center;padding:40px 0;">暂无数据</div>');
+                    return;
+                }
+                var html = "";
+                $.each(datalist, function (index, item) {
+                    var statusinfo = getStatusInfo(item);
+                    html += '<div class="box" id="pig_level_' + item.id + '">'
+                        + '<div class="background-block"></div>'
+                        + '<div class="pigimg"> <img src="' + esc(item.pic) + '" alt="' + esc(item.name) + '"></div>'
+                        + '<div class="info fs22">'
+                        + renderCardInfo(item)
+                        + '</div>'
+                        + '<div class="game_btn" data-cardsellid="' + esc(item.cardsell_id || 0) + '"> ' + btn_style(statusinfo, item) + '</div>'
+                        + '<div class="name-box"><span class="goods-name fs34 fw_b">' + esc(item.name) + '</span></div>'
+                        + '</div>';
+                });
+                $(".piglist").html(html);
+            }
+
+            function setCardButton(cardId, html) {
+                $('#pig_level_' + cardId).find('div.game_btn').html(html);
+            }
+
+            function btn_style(statusinfo, item) {
+                var cardId = statusinfo.index;
                 switch (statusinfo.status) {
                     case 1:
-                        html = '<div class="button fs28 fw_b buttoned level_btn buttionClick" style="background: #0BB20C" data-type="1" data-index="' + statusinfo.index + '" >预约</div>';
-                        break;
+                        return '<div class="button fs28 fw_b buttoned level_btn buttionClick" style="background: #0BB20C" data-type="1" data-index="' + cardId + '" >预约</div>';
                     case 2:
-                        var maxtime = statusinfo.begin_diff
-                        //倒计时
-                        timer = setInterval(function () {
-                            if (maxtime > 0) {
-                                jishi = Math.floor(maxtime / 60) + "分" + Math.floor(maxtime % 60) + "秒";
-                                var html = '<div class="button fs28 fw_b buttoning level_btn" >' + jishi + '</div>';
-                                $('#pig_level_' + statusinfo.index).find('div.game_btn').html(html);
-                                --maxtime;
-                            } else {
-                                html = '<div class="button fs28 fw_b buttoning level_btn buttionClick" data-type="2" data-index="' + statusinfo.index + '">领养</div>'
-                                $('#pig_level_' + statusinfo.index).find('div.game_btn').html(html);
-                                clearInterval(timer);
+                        var maxtime = parseInt(statusinfo.begin_diff, 10) || 0;
+                        var renderCountdown = function () {
+                            var left = parseInt(item.begin_time_int, 10) - nowServerTs();
+                            if (left > 0) {
+                                var jishi = Math.floor(left / 60) + "分" + Math.floor(left % 60) + "秒";
+                                setCardButton(cardId, '<div class="button fs28 fw_b buttoning level_btn" >' + jishi + '</div>');
+                                return;
                             }
-                        }, 1000)
-                        break;
+                            clearInterval(cardTimers[cardId]);
+                            delete cardTimers[cardId];
+                            // 到点后刷新列表，拿最新状态和可售卖ID（避免按钮状态过期）
+                            renderAjax(true);
+                        };
+                        if (cardTimers[cardId]) {
+                            clearInterval(cardTimers[cardId]);
+                        }
+                        // 先渲染一次，再启动定时器
+                        setTimeout(renderCountdown, 0);
+                        cardTimers[cardId] = setInterval(renderCountdown, 1000);
+                        if (maxtime > 0) {
+                            var j0 = Math.floor(maxtime / 60) + "分" + Math.floor(maxtime % 60) + "秒";
+                            return '<div class="button fs28 fw_b buttoning level_btn" >' + j0 + '</div>';
+                        }
+                        return '<div class="button fs28 fw_b buttoning level_btn">即将开始</div>';
                     case 3:
-                        html = '<div class="button fs28 fw_b buttoning level_btn buttionClick"  style="background: red" data-type="2" data-index="' + statusinfo.index + '">领养</div>'
-                        break;
+                        return '<div class="button fs28 fw_b buttoning level_btn buttionClick"  style="background: red" data-type="2" data-index="' + cardId + '">领养</div>';
                     case 4:
-                        html = '<div class="button fs28 fw_b buttoning level_btn" style="background:linear-gradient(rgb(133, 101, 49) 0%, rgb(210, 148, 46) 100%)" data-index="' + statusinfo.index + '">繁殖中</div>';
-                        break;
+                        return '<div class="button fs28 fw_b buttoning level_btn" style="background:linear-gradient(rgb(133, 101, 49) 0%, rgb(210, 148, 46) 100%)" data-index="' + cardId + '">繁殖中</div>';
                     case 5:
-                        html = '<div class="button fs28 fw_b buttoning level_btn" style="background: red" data-type="3" data-index="' + statusinfo.index + '">待领取</div>';
-                        break;
+                        return '<div class="button fs28 fw_b buttoning level_btn" style="background: red" data-type="3" data-index="' + cardId + '">待领取</div>';
+                    default:
+                        return '<div class="button fs28 fw_b buttoning level_btn">-</div>';
                 }
-                return html
             }
 
 
             $(document).on("click", ".buttionClick", function (e) {
-                var index = $(this).data('index');
-                var type = $(this).data('type');
-                var cardsell_id = $('#pig_level_' + index).find('div.game_btn').data('cardsellid')
+                var $btn = $(this);
+                if ($btn.data('loading')) return;
+                var index = $btn.data('index');
+                var type = parseInt($btn.data('type'), 10);
+                var cardsell_id = $('#pig_level_' + index).find('div.game_btn').data('cardsellid');
+                $btn.data('loading', true).addClass('buttoning');
+
                 $.ajax({
                     url: "{{route("block.home.submit")}}",
                     type: 'POST',
-                    data: {"index": index, "type": type,'cardsell_id':cardsell_id},
+                    data: {"index": index, "type": type, "cardsell_id": cardsell_id},
                     dataType: 'json',
                     success: function (res) {
                         if (res.code) {
-                            //预约抢购启动定时器
-                            if (type == 2) {
-                                daojishijiazaihuoqujieguo(res.data.cardid);
+                            if (type === 2) {
+                                daojishijiazaihuoqujieguo(res.data && res.data.cardid ? res.data.cardid : index);
                             } else {
-                                window.location.reload();
-                                $.alert(res.msg);
+                                layerinfo(res.msg || "操作成功");
+                                renderAjax(true);
                             }
                         } else {
-                            $.alert(res.msg);
+                            $.alert(res.msg || "操作失败");
+                            // 状态可能已变化（例如已被抢走/已到点），静默刷新
+                            renderAjax(true);
                         }
-
                     },
                     error: function () {
                         layerinfo("码农正在努力修复中");
+                    },
+                    complete: function () {
+                        $btn.data('loading', false).removeClass('buttoning');
                     }
                 });
             });
@@ -294,15 +393,13 @@
             function wozhidaol() {
                 clearInterval(snapupresultTime);
                 $("#popupinfo").hide();
-                setTimeout(function () {
-                    window.location.reload();
-                }, 3000);
+                if (wozhidaot1) {
+                    window.clearTimeout(wozhidaot1);
+                }
                 wozhidaot1 = window.setTimeout(function () {
-                    window.location.reload();
-                }, 3000)
+                    renderAjax(true);
+                }, 500);
             }
-
-            window.clearTimeout(wozhidaot1);
 
 
             function snapupresult(cardid) {

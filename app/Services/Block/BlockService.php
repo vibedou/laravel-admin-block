@@ -53,26 +53,33 @@ class BlockService
     }
 
 
-    /** 图鉴列表
-     * @return mixed
-     */
+    /** 图鉴列表（兼容旧返回） */
     public function Cardlist()
     {
+        return $this->CardListPayload()['cards'];
+    }
+
+    /**
+     * 首页卡片接口数据（后端只负责数据，前端负责渲染/倒计时）
+     */
+    public function CardListPayload()
+    {
+        $now = Carbon::now();
         $list = Card::select([
             'id', 'name', 'levelname', 'begin_time', 'end_time', 'pic',
             'min_worth_price', 'max_worth_price', 'reserve_price',
             'adopt_price', 'profit_day', 'profit_rate',
             'bestow1', 'bestow3'
-        ])->get();
+        ])->orderBy('id', 'asc')->get();
         if ($list == null || $list->isEmpty()) {
-            return [];
+            return ['server_time' => $now->timestamp, 'cards' => []];
         }
 
         $authUser = $this->user ? $this->user->user() : null;
         $uid = $authUser ? $authUser->id : 0;
         $cards = $list->toArray();
         $cardIds = array_column($cards, 'id');
-        $ymd = Carbon::now()->format('Ymd');
+        $ymd = $now->format('Ymd');
 
         $sellMap = [];
         $sellQuery = CardSell::select(['id', 'card_id'])
@@ -84,7 +91,7 @@ class BlockService
         }
         foreach ($sellQuery->get() as $sell) {
             if (!isset($sellMap[$sell->card_id])) {
-                $sellMap[$sell->card_id] = $sell->id;
+                $sellMap[$sell->card_id] = (int) $sell->id;
             }
         }
 
@@ -99,7 +106,7 @@ class BlockService
                 ->whereIn('card_id', $cardIds)
                 ->get();
             foreach ($reserved as $row) {
-                $reservedMap[$row->card_id] = true;
+                $reservedMap[(int) $row->card_id] = true;
             }
 
             $winning = Recording::select(['card_id'])
@@ -110,26 +117,44 @@ class BlockService
                 ->whereIn('card_id', $cardIds)
                 ->get();
             foreach ($winning as $row) {
-                $winningMap[$row->card_id] = true;
+                $winningMap[(int) $row->card_id] = true;
             }
         }
 
         $cardlist = [];
         foreach ($cards as $card) {
-            $item = $card;
-            $item['begin_time_int'] = strtotime($card['begin_time']);
-            $item['end_time_int'] = strtotime($card['end_time']);
-            $item['pic'] = $this->FullImage($card['pic']);
-            $item['cardsell_id'] = $sellMap[$card['id']] ?? 0;
-            $item['statusinfo'] = $this->CardStatusInfo(
-                $item,
-                !empty($reservedMap[$card['id']]),
-                !empty($winningMap[$card['id']])
-            );
-            $item['htmlinfo'] = $this->HtmlInfoNode($card);
+            $beginTs = strtotime($card['begin_time']);
+            $endTs = strtotime($card['end_time']);
+            $item = [
+                'id' => (int) $card['id'],
+                'name' => $card['name'],
+                'levelname' => $card['levelname'],
+                'begin_time' => $card['begin_time'],
+                'end_time' => $card['end_time'],
+                'begin_time_int' => $beginTs,
+                'end_time_int' => $endTs,
+                'pic' => $this->FullImage($card['pic']),
+                'min_worth_price' => $card['min_worth_price'],
+                'max_worth_price' => $card['max_worth_price'],
+                'reserve_price' => $card['reserve_price'],
+                'adopt_price' => $card['adopt_price'],
+                'profit_day' => $card['profit_day'],
+                'profit_rate' => $card['profit_rate'],
+                'bestow1' => $card['bestow1'],
+                'bestow3' => $card['bestow3'],
+                'cardsell_id' => $sellMap[(int) $card['id']] ?? 0,
+                'reserved' => !empty($reservedMap[(int) $card['id']]),
+                'winning' => !empty($winningMap[(int) $card['id']]),
+            ];
+            $item['statusinfo'] = $this->CardStatusInfo($item, $item['reserved'], $item['winning']);
+            $item['htmlinfo'] = $this->HtmlInfoNode($card); // 兼容旧前端
             $cardlist[] = $item;
         }
-        return $cardlist;
+
+        return [
+            'server_time' => $now->timestamp,
+            'cards' => $cardlist,
+        ];
     }
 
     public function HtmlInfoNode($card)

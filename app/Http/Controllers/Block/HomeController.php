@@ -31,13 +31,16 @@ class HomeController extends BaseController
     }
 
     /**
+     * 首页卡片数据接口（前端负责渲染与倒计时）
      * @return \Illuminate\Http\JsonResponse
      * @throws \Exception
      */
     public function doindex()
     {
-        $list = $this->blockService->Cardlist();
-        return $this->success("获取数据成功", "", ["cardlist" => $list]);
+        $payload = $this->blockService->CardListPayload();
+        // 兼容旧前端字段
+        $payload['cardlist'] = $payload['cards'];
+        return $this->success("获取数据成功", "", $payload);
     }
 
 
