@@ -46,9 +46,16 @@ Installation tutorial
 Git clone warehouse address your path
 cd your-path
 composer install
+cp .env.example .env
+php artisan key:generate
+# configure database in .env
+php artisan migrate
 php artisan admin:install
-
+# initialize admin menus (idempotent)
+php artisan db:seed --class=AdminMenuSeeder
 ~~~
+
+> Note: `AdminMenuSeeder` fills business/admin menus. If there is no `admin` account, it creates a default `admin/admin` account (change password after first login).
 
 Timed tasks
 

@@ -53,8 +53,16 @@ laravel + laravel-admin + mysql 完全开源
 git clone 仓库地址 your-path
 cd your-path
 composer install
+cp .env.example .env
+php artisan key:generate
+# 配置 .env 数据库后执行
+php artisan migrate
 php artisan admin:install
+# 初始化后台菜单（可重复执行）
+php artisan db:seed --class=AdminMenuSeeder
 ~~~
+
+> 说明：`AdminMenuSeeder` 会补齐后台业务菜单（会员/资金/区块管理等）。若系统中不存在 `admin` 账号，会自动创建默认管理员账号 `admin/admin`（请登录后立即修改密码）。
 
 定时任务
 ~~~
@@ -93,7 +101,7 @@ php artisan route:clear
 
 2、买家预约成功，卖家有短信通知
 
-3、每个时间起点前，都会有90秒倒计时！读秒到10的时候刷新页面（戳左下角“狗狗集市”），读到5秒时开始频繁点击，直至到时！页面开始显现“黄框翻转”。
+3、每个时间起点前，都会有90秒倒计时；页面会自动刷新卡片状态与倒计时（无需手动刷新），到点后可直接点击领养。
 
 4、如果瞬间抢狗的人多，系统有可能瞬间卡住，你就退出等待2分钟重进app，然后再查“领养记录”看有没有抢到狗。
 狗狗每日领养时间：14:00  15:00、16:30、17:00、17:30、19:30、 20:00、20:30、21:00.
