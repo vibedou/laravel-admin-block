@@ -111,7 +111,7 @@ class UserContrlloer extends AdminController
         $form->text('name', "称呼");
         $form->mobile('phone', "手机号")->required();
         $form->hidden('email')->default(rand() . "@zqw.xyz");
-        $form->password('password', "密码")->required();
+        $form->password('password', "密码");
         $form->text('realname', "真实姓名");
         $form->text('idcard', "身份证号");
         $form->radio("status", "状态")->options([
@@ -121,8 +121,11 @@ class UserContrlloer extends AdminController
         ])->default(0);
         //保存后回调
         $form->saving(function (Form $form) {
-            //密码进行md5加密
-            $form->password = PwdEncrypt($form->password);
+            if ($form->password) {
+                $form->password = PwdEncrypt($form->password);
+            } elseif ($form->isEditing()) {
+                $form->password = $form->model()->password;
+            }
         });
         return $form;
     }

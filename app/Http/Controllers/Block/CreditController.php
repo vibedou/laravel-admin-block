@@ -86,21 +86,25 @@ class CreditController extends BaseController
         if ($request->ajax()) {
             $inputs = $request->only(['number', 'filepath']);
 
-            if($p_uid == $user->id){
+            if ((int) $p_uid === (int) $user->id) {
                 return $this->error("您的账户是官方账户");
+            }
+            $number = (float) ($inputs['number'] ?? 0);
+            if ($number <= 0) {
+                return $this->error("充值金额必须大于0");
             }
             $review = CreditReview::InsertReview([
                 'type' => 0,
                 'p_uid' => $p_uid,
                 'uid' => $user->id,
                 'credit' => $credit,
-                'number' => $inputs['number'],
-                'pic' => $inputs['filepath'],
+                'number' => $number,
+                'pic' => $inputs['filepath'] ?? '',
             ]);
             if ($review == null) {
                 return $this->error("提交失败");
             }
-            return $this->success("提交成功", route("block.credit.history", ['credit' => $currency]));
+            return $this->success("提交成功", route("block.credit.history", ['credit' => $credit]));
         }
 
         return view("credit.recharge", ['paycode' => $paycode]);
@@ -117,20 +121,28 @@ class CreditController extends BaseController
         $user = $this->user->user();
         if ($request->ajax()) {
             $inputs = $request->only(['phone', 'number']);
-            if ($inputs['number'] >= $user->$credit) {
+            $amount = (float) ($inputs['number'] ?? 0);
+            if ($amount <= 0) {
+                return $this->error("转账金额必须大于0");
+            }
+            if ($amount > (float) $user->$credit) {
                 return $this->error("积分不足");
             }
-            if ($inputs['phone'] == $user->phone) {
+            if (($inputs['phone'] ?? '') == $user->phone) {
                 return $this->error("不能给自己转账");
             }
             $receive_user = User::where("phone", $inputs['phone'])->first();
             if ($receive_user == null) {
                 return $this->error("提供的手机号不存在");
             }
-            $foo = User::Transfer($user->id, $receive_user->id, $credit, $inputs['number'], [
-                'f' => "主动转账给" . $inputs['phone'] . $inputs['number'],
-                't' => "接收{$user->phone}转账" . $inputs['number'],
-            ]);
+            try {
+                $foo = User::Transfer($user->id, $receive_user->id, $credit, $amount, [
+                    'f' => "主动转账给" . $inputs['phone'] . $amount,
+                    't' => "接收{$user->phone}转账" . $amount,
+                ]);
+            } catch (\Exception $e) {
+                return $this->error($e->getMessage());
+            }
             if (!$foo) {
                 return $this->error("转账失败");
             }
@@ -165,35 +177,40 @@ class CreditController extends BaseController
             $inputs = $request->only(['number', 'cardid', 'credit']);
             $credit = $inputs['credit'];
             try {
-                if (!in_array($credit, array_keys($okcredit))) {
+                $amount = (float) ($inputs['number'] ?? 0);
+                if (!in_array($credit, array_keys($okcredit), true)) {
                     return $this->error("您选择的资产无法出售");
                 }
-                if ($user->$credit <= $inputs['number']) {
+                if ($amount <= 0) {
+                    return $this->error("出售数量必须大于0");
+                }
+                if ((float) $user->$credit < $amount) {
                     return $this->error(CreditChinese($credit)."资产不足");
                 }
-                $card = $this->blockService->GetCardBetweentWorth($inputs['number'],$inputs['cardid']);
+                $card = $this->blockService->GetCardBetweentWorth($amount,$inputs['cardid']);
                 if($card == null){
                     return $this->error("找不到对应的");
                 }
 
-                $find = Recording::CheckRecordingExist([
+                $find = Recording::where([
                     'card_id'=>$card->id,
                     'uid'=>$user->id,
-                    'type'=>$type
-                ]);
+                    'type'=>$type,
+                    'ymd'=>Carbon::now()->format('Ymd'),
+                ])->first();
 
                 if($find != null){
                     return $this->error("您今天已经提交过了");
                 }
                 $remark = CreditChinese($credit)."资产出售将转化为【" . $card->name ."】";
-                User::CurrencyChange($user->id, $credit, -($inputs['number']), $remark);
+                User::CurrencyChange($user->id, $credit, -$amount, $remark);
                 $recording = Recording::InsertRecording($card->toArray(),[
                     'release_uid' => 0,
                     'uid' => $user->id,
                     'batch_id' => 0,
                     'deduct_credit'=>$credit,
-                    'deduct_amount'=>$inputs['number'],
-                    'price'=>$inputs['number'],
+                    'deduct_amount'=>$amount,
+                    'price'=>$amount,
                     'type' => $type,
                     'winbidding' => 1,
                     'winbidding_at'=>Carbon::now(),
@@ -206,7 +223,7 @@ class CreditController extends BaseController
                     'uid'=>$user->id,
                     'card_id' => $inputs['cardid'],
                     'recording_id'=>$recording->id,
-                    'price' => $inputs['number'],
+                    'price' => $amount,
                 ]);
                 return $this->success("提交成功",route("block.credit.history",['credit'=>$credit]));
             } catch (\Exception $e) {

@@ -81,7 +81,21 @@ if (!function_exists("PwdEncrypt")) {
         if ($ecrypt) {
             return $var;
         }
-        return md5($var);
+        return \Illuminate\Support\Facades\Hash::make($var);
+    }
+}
+
+if (!function_exists("PwdVerify")) {
+    function PwdVerify($plain, $hashed)
+    {
+        if (!is_string($hashed) || $hashed === '') {
+            return false;
+        }
+        // 兼容历史 md5 密码
+        if (preg_match('/^[a-f0-9]{32}$/i', $hashed)) {
+            return hash_equals(strtolower($hashed), md5($plain));
+        }
+        return \Illuminate\Support\Facades\Hash::check($plain, $hashed);
     }
 }
 

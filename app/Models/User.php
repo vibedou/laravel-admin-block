@@ -8,7 +8,6 @@ use Illuminate\Foundation\Auth\User as AuthUser;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use TheSeer\Tokenizer\Exception;
 
 class User extends AuthUser implements Authenticatable
 {
@@ -102,68 +101,91 @@ class User extends AuthUser implements Authenticatable
 
     public static function Transfer($form_uid, $touid, $currency, $much, $remark = [])
     {
-        DB::beginTransaction();
-        try {
+        $credits = array_keys(CreditChinese());
+        if (!in_array($currency, $credits, true)) {
+            throw new \InvalidArgumentException("无法对" . $currency . "操作");
+        }
+        $amount = abs((float) $much);
+        if ($amount <= 0) {
+            throw new \InvalidArgumentException("转账金额必须大于0");
+        }
+        if ((int) $form_uid === (int) $touid) {
+            throw new \InvalidArgumentException("不能给自己转账");
+        }
+
+        return DB::transaction(function () use ($form_uid, $touid, $currency, $amount, $remark) {
             //提交一个转账申请 默认是自动审核通过
-            $review = CreditReview::InsertReview([
+            $review = CreditReview::create([
                 'type' => 3,
                 'p_uid' => $form_uid,
                 'uid' => $touid,
                 'credit' => $currency,
-                'number' => $much,
+                'number' => $amount,
                 'status' => 1,
             ]);
-            $f_remark = $remark['f'] ?? "主动转账给" . $touid . $much;
-            $f = self::CurrencyChange($form_uid, $currency, -($much), $f_remark);
-            $t_remark = $remark['t'] ?? "接收{$form_uid}转账" . $much;
-            $t = self::CurrencyChange($touid, $currency, ($much), $t_remark);
-            DB::commit();
+
+            $f_remark = $remark['f'] ?? "主动转账给" . $touid . $amount;
+            $f = self::applyCurrencyChange($form_uid, $currency, -$amount, $f_remark);
+            $t_remark = $remark['t'] ?? "接收{$form_uid}转账" . $amount;
+            $t = self::applyCurrencyChange($touid, $currency, $amount, $t_remark);
+
             return $review && $f && $t;
-        } catch (\Exception $e) {
-            DB::rollBack();
-            throw  new \Exception($e);
-        }
+        });
     }
 
 
     public static function CurrencyChange($uid, $credit = "credit1", $much = 0.00, $remark = "")
     {
-
-        DB::beginTransaction();
-        try {
-            $credits = array_keys(CreditChinese());
-            if (!in_array($credit, $credits)) {
-                throw new Exception("无法对" . $credit . "操作");
-            }
-            $u = 0;
-            $opt = '';
-            if ($much > 0) {
-                $u = self::where("id", $uid)->first()->increment($credit, abs($much));
-                $opt = '+';
-                if ($remark == "") {
-                    $remark = "增加" . $much;
-                }
-            }else{
-                $u = self::where("id", $uid)->first()->decrement($credit, abs($much));
-                $opt = '-';
-                if ($remark == "") {
-                    $remark = "减少" . $much;
-                }
-            }
-
-            $log = CreditLog::Insertlog([
-                'option' => $opt,
-                'credit' => $credit,
-                'uid' => $uid,
-                'much' => $much,
-                'remark' => $remark
-            ]);
-            DB::commit();
-            return $log && $u;
-        } catch (\Exception $e) {
-            DB::rollBack();
-            throw  new \Exception($e);
+        $credits = array_keys(CreditChinese());
+        if (!in_array($credit, $credits, true)) {
+            throw new \InvalidArgumentException("无法对" . $credit . "操作");
+        }
+        $much = (float) $much;
+        if (abs($much) < 0.0000001) {
+            throw new \InvalidArgumentException("变动金额不能为0");
         }
 
+        return DB::transaction(function () use ($uid, $credit, $much, $remark) {
+            return self::applyCurrencyChange($uid, $credit, $much, $remark);
+        });
+    }
+
+    /**
+     * 在事务内对用户余额做原子变更并记录日志。
+     */
+    protected static function applyCurrencyChange($uid, $credit, $much, $remark = "")
+    {
+        $user = self::where('id', $uid)->lockForUpdate()->first();
+        if (!$user) {
+            throw new \RuntimeException("用户不存在");
+        }
+
+        $opt = $much > 0 ? '+' : '-';
+        $amount = abs((float) $much);
+        if ($much < 0) {
+            if ((float) $user->{$credit} < $amount) {
+                throw new \RuntimeException("余额不足");
+            }
+            $user->{$credit} = (float) $user->{$credit} - $amount;
+            if ($remark === '') {
+                $remark = "减少" . $amount;
+            }
+        } else {
+            $user->{$credit} = (float) $user->{$credit} + $amount;
+            if ($remark === '') {
+                $remark = "增加" . $amount;
+            }
+        }
+        $user->save();
+
+        $log = CreditLog::create([
+            'option' => $opt,
+            'credit' => $credit,
+            'uid' => $uid,
+            'much' => $much,
+            'remark' => $remark,
+        ]);
+
+        return $log && $user;
     }
 }

@@ -68,7 +68,9 @@ class HomeController extends BaseController
         }
 
         $card = $cardobj->toArray();
-        if ($card['reserve_price'] - $user->$paycurrency > 10 ) {
+        $type = (int) ($inputs['type'] ?? 0);
+        $need = $type === 2 ? (float) $card['adopt_price'] : (float) $card['reserve_price'];
+        if ((float) $user->$paycurrency < $need) {
             return $this->error("积分不足!");
         }
 
@@ -76,11 +78,11 @@ class HomeController extends BaseController
             return $this->error("没有宠物可领取");
         }
         //预约
-        if ($inputs['type'] == 1) {
+        if ($type == 1) {
             return $this->reservation($card);
         }
         //领养
-        if ($inputs['type'] == 2) {
+        if ($type == 2) {
             return $this->snapup($card);
         }
         return $this->error("非法访问");

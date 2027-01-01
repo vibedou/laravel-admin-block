@@ -20,15 +20,14 @@ class Recording extends Model
         'card_id',
         'batch_id',
         'ymd',
-        "hashblock",
+        'hashblock',
         'card_sell_id',
         'release_uid',
         'uid',
-        "type",
+        'type',
         'deduct_credit',
         'deduct_amount',
         'refund',
-        'hashblock',
         'init_price',
         'price',
         'daydown',
@@ -88,14 +87,18 @@ class Recording extends Model
      */
     public static function SetDaydownPrice($recordingID, $number, $field = 'price')
     {
-//        $find = self::where('id', $recordingID)->first();
-//        if(self::isExpireDo($find)){
-//            return 0;
-//        }
-        return self::where('id', $recordingID)->update([
-            'daydown' => DB::raw('daydown - 1'),
-            $field => DB::raw($field . ' + ' . $number),
-        ]);
+        $allowed = ['price', 'init_price'];
+        if (!in_array($field, $allowed, true)) {
+            throw new \InvalidArgumentException('非法字段');
+        }
+        $number = (float) $number;
+
+        return self::where('id', $recordingID)
+            ->where('daydown', '>', 0)
+            ->update([
+                'daydown' => DB::raw('daydown - 1'),
+                $field => DB::raw($field . ' + ' . $number),
+            ]);
 
     }
 

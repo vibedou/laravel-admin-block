@@ -75,6 +75,21 @@ class AuthController extends BaseController
 
     public function doregister(Request $request){
         $inputs = $request->only(['username', 'rcode','password']);
+        $validator = Validator::make($inputs, [
+            'username' => 'required|regex:/^1[0-9]{10}$/',
+            'password' => 'required|min:6',
+            'rcode' => 'required',
+        ], [
+            'username.required' => '手机号未填写',
+            'username.regex' => '手机号填写有误',
+            'password.required' => '密码未填写',
+            'password.min' => '密码至少6位',
+            'rcode.required' => '请进行扫码注册',
+        ]);
+        if ($validator->fails()) {
+            return $this->error($validator->errors()->first());
+        }
+
         $user = User::where("phone",$inputs['username'])->first();
         if($user){
             return $this->error("该用户已经注册");
@@ -89,11 +104,7 @@ class AuthController extends BaseController
         if($parent_user == null){
             return $this->error("请进行扫码注册");
         }
-        $validator = Validator::make($inputs, ['username' => 'required|numeric|min:11|max:11']);
-        if (!$validator->fails()) {
-            return $this->error("手机号填写有误");
-        }
-        //存储数据  发送短信
+        //存储数据
         $create = User::create([
             'name'=>$inputs['username'],
             'phone'=>$inputs['username'],
@@ -117,15 +128,20 @@ class AuthController extends BaseController
             'required' => '未填写',
         ]);
         if ($validator->fails()) {
-            return $this->error($validator->errors());
+            return $this->error($validator->errors()->first());
         }
         $username = $inputs['username'];
         $password = $inputs['password'];
-        $remember = $inputs['remember'];
+        $remember = !empty($inputs['remember']);
 
-        $userinfo = User::where("password",md5($password))->where("phone", $username)->first();
-        if ($userinfo == null) {
+        $userinfo = User::where("phone", $username)->first();
+        if ($userinfo == null || !PwdVerify($password, $userinfo->password)) {
             return $this->error("用户名或密码错误");
+        }
+        // 兼容旧 md5 密码，登录成功后升级为哈希
+        if (preg_match('/^[a-f0-9]{32}$/i', (string) $userinfo->password)) {
+            $userinfo->password = PwdEncrypt($password);
+            $userinfo->save();
         }
 
         $statusmsg = [
@@ -134,8 +150,9 @@ class AuthController extends BaseController
             1 => '账号冻结'
         ];
 
-        if($userinfo['status'] != 0){
-            return $this->error($statusmsg[$userinfo['status']]);
+        if((int) $userinfo->status !== 0){
+            $msg = $statusmsg[$userinfo->status] ?? '账号状态异常';
+            return $this->error($msg);
         }
         User::modelGurd()->login($userinfo,$remember);
         $uid=User::modelGurd()->id();
