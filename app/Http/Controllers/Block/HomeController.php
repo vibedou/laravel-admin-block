@@ -79,12 +79,25 @@ class HomeController extends BaseController
         if (empty($inputs['cardsell_id'])) {
             return $this->error("没有宠物可领取");
         }
+
+        $now = Carbon::now();
+        $begin = Carbon::parse($card['begin_time']);
+        $end = Carbon::parse($card['end_time']);
         //预约
         if ($type == 1) {
+            if ($now->greaterThanOrEqualTo($begin)) {
+                return $this->error("当前时间不可预约");
+            }
+            if ($now->greaterThan($end)) {
+                return $this->error("当前时间不可预约");
+            }
             return $this->reservation($card);
         }
         //领养
         if ($type == 2) {
+            if ($now->lt($begin) || $now->gt($end)) {
+                return $this->error("不在领养时间内");
+            }
             return $this->snapup($card);
         }
         return $this->error("非法访问");

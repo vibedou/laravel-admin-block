@@ -11,7 +11,7 @@ Route::group([
 ], function (Router $router) {
 
     $router->get('/', 'HomeController@index')->name('admin.home');
-    $router->resource('user', UserContrlloer::class);
+    $router->resource('user', UserController::class);
     $router->resource('usertree', UserTreeController::class);
 
     $router->resource('identity', IdentityController::class);
