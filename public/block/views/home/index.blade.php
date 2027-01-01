@@ -113,6 +113,7 @@
             var cardTimers = {};
             var listRefreshTimer = null;
             var serverTimeOffset = 0; // 本地时间与服务端时间差（秒）
+            var latestCards = [];
 
             window.onload = function () {
                 //列表加载
@@ -120,10 +121,17 @@
                 //公告加载
                 onloadannouncement();
                 // 定时刷新，避免卡片库存/状态过期（无需手动刷新）
-                listRefreshTimer = setInterval(function () {
-                    if ($("#popupinfo").is(":visible")) return;
-                    renderAjax(true);
-                }, 10000);
+                // 临近开抢时更频繁刷新，其他时间低频刷新，减少无效请求
+                function scheduleListRefreshLoop() {
+                    var delay = getNextRefreshDelay();
+                    listRefreshTimer = setTimeout(function () {
+                        if (!$("#popupinfo").is(":visible")) {
+                            renderAjax(true);
+                        }
+                        scheduleListRefreshLoop();
+                    }, delay);
+                }
+                scheduleListRefreshLoop();
             }
 
             document.addEventListener('visibilitychange', function () {
@@ -143,6 +151,22 @@
                 return Math.floor(Date.now() / 1000) + serverTimeOffset;
             }
 
+            function getNextRefreshDelay() {
+                if (!latestCards || latestCards.length === 0) return 15000;
+                var now = nowServerTs();
+                var minToBegin = Infinity;
+                $.each(latestCards, function (_, item) {
+                    var begin = parseInt(item.begin_time_int, 10) || 0;
+                    var end = parseInt(item.end_time_int, 10) || 0;
+                    if (begin > now) minToBegin = Math.min(minToBegin, begin - now);
+                    if (now >= begin && now <= end) minToBegin = Math.min(minToBegin, 0);
+                });
+                if (minToBegin <= 0) return 5000;      // 开抢中
+                if (minToBegin <= 90) return 2000;     // 倒计时临近
+                if (minToBegin <= 300) return 5000;    // 5分钟内
+                return 15000;                          // 其他时间低频
+            }
+
             function renderAjax(silent) {
                 $.ajax({
                     url: "{{route("block.home.doindex")}}",
@@ -154,6 +178,7 @@
                                 serverTimeOffset = parseInt(res.data.server_time, 10) - Math.floor(Date.now() / 1000);
                             }
                             var cards = (res.data && (res.data.cards || res.data.cardlist)) || [];
+                            latestCards = cards;
                             clearCardTimers();
                             $(".piglist").html('');
                             renderHtml(cards);
@@ -398,7 +423,7 @@
                 }
                 wozhidaot1 = window.setTimeout(function () {
                     renderAjax(true);
-                }, 500);
+                }, 300);
             }
 
 

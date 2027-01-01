@@ -164,9 +164,12 @@ class HomeController extends BaseController
                     optional($lock)->release();
                 }
             });
-        } catch (\Exception $e) {
+        } catch (\RuntimeException $e) {
             Log::warning('reservation failed: ' . $e->getMessage(), ['uid' => $user->id, 'card_id' => $card['id']]);
             return $this->error($e->getMessage() ?: "预定失败");
+        } catch (\Exception $e) {
+            Log::error('reservation exception', ['uid' => $user->id, 'card_id' => $card['id'], 'error' => $e->getMessage()]);
+            return $this->error("预定失败");
         }
 
         if (!empty($result['error'])) {
@@ -315,9 +318,12 @@ class HomeController extends BaseController
                     optional($lock)->release();
                 }
             });
-        } catch (\Exception $exception) {
+        } catch (\RuntimeException $exception) {
             Log::warning('snapup failed: ' . $exception->getMessage(), ['uid' => $user->id, 'card_id' => $card['id'] ?? 0]);
             return $this->error($exception->getMessage() ?: "领养失败");
+        } catch (\Exception $exception) {
+            Log::error('snapup exception', ['uid' => $user->id, 'card_id' => $card['id'] ?? 0, 'error' => $exception->getMessage()]);
+            return $this->error("领养失败");
         }
 
         if (!empty($result['error'])) {
