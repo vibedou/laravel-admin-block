@@ -18,10 +18,7 @@ class Batche extends Model
     ];
 
     public static function installOneId($cycle){
-        $batch = Batche::where(['cycle' => $cycle])->first();
-        if ($batch == null) {
-            $batch = Batche::create(['cycle' => $cycle]);
-        }
+        $batch = self::firstOrCreate(['cycle' => $cycle], ['status' => 0, 'queue' => 0]);
         return $batch->id;
     }
 

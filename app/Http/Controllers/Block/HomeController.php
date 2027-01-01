@@ -11,7 +11,6 @@ use App\Models\Block\Recording;
 
 use App\Models\User;
 use Carbon\Carbon;
-use Doctrine\DBAL\Schema\Column;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Cookie;
@@ -186,128 +185,137 @@ class HomeController extends BaseController
      */
     function snapup($card)
     {
-
         $paycredit = "credit2";
-        $pay_money = $card['adopt_price'];
-        //抢购
+        $pay_money = (float) $card['adopt_price'];
         $type = 2;
-        try {
-            $cardsell_id = \request()->input("cardsell_id");
+        $cardsell_id = (int) \request()->input("cardsell_id");
+        $carbon = Carbon::now();
+        $user = $this->user->user();
+        $cache_key = $carbon->format("Ymd") . "_type_" . $type . "_cardid_" . $card['id'] . "_uid_" . $user->id;
+        $cache_value = $card['id'] . "-" . $user->id;
+        $cache_ttl = 24 * 60;
 
-            $carbon = Carbon::now();
-            $user = $this->user->user();
-            $cache_key = $carbon->format("Ymd") . "_type_" . $type . "_cardid_" . $card['id'] . "_uid_" . $user->id;
-            $cache_value = $card['id'] . "-" . $user->id;
-            $cache_ttl = 24 * 60;
-            if (Cache::has($cache_key)) {
-                return $this->error("您已经领养过了");
-            }
-            $cycle = $carbon->format("YmdH") . "-" . $card['id'];
-
-            $batchid = Batche::installOneId($cycle);
-
-
-            $yuyue = Recording::RecordingFirst([
-                'card_id' => $card['id'],
-                'uid' => $user->id,
-                'batch_id' => 0,
-                'type' => 1,
-            ]);
-
-
-            if ($yuyue != null) {
-
-                $releasesObj = CardSell::where([
-                    'card_id' => $card['id'],
-                    'is_sale' => 1,
-                    'lock' => 0,
-                ])->whereNotIn('uid', [$user['id']])->get();
-
-                $releasearr = $releasesObj->toArray();
-                $temp_card_sell_id = $yuyue->card_sell_id;
-                $temp_card_sell_ids = [];
-                array_walk($releasearr, function ($value, $key) use (&$temp_card_sell_ids) {
-                    $temp_card_sell_ids[$value['id']] = $key;
-                });
-                if (!in_array($temp_card_sell_id, array_keys($temp_card_sell_ids))) {
-                    //更新shell记录
-                    $index = array_rand(array_values($temp_card_sell_ids));
-                    $updaterelease = $releasearr[$index];
-                    $recording = Recording::where('id', $yuyue->id)->update([
-                        'card_sell_id' => $updaterelease['id'],
-                        'release_uid' => $updaterelease['uid'],
-                        'batch_id' => $batchid,
-                    ]);
-                    CardSell::where("id", $updaterelease['id'])->update(['lock' => 1]);
-                    Recording::where("id", $updaterelease['recording_id'])->update(['transfer_status' => 2]);
-                } else {
-                    $release_recording_id = $releasearr[$temp_card_sell_ids[$temp_card_sell_id]]['recording_id'];
-                    $recording = Recording::where('id', $yuyue->id)->update([
-                        'batch_id' => $batchid,
-                    ]);
-                    CardSell::where("id", $temp_card_sell_id)->update(['lock' => 1]);
-                    Recording::where("id", $release_recording_id)->update(['transfer_status' => 2]);
-                }
-
-
-            } else {
-
-                $releaseObj = CardSell::where([
-                    'id' => $cardsell_id,
-                    'card_id' => $card['id'],
-                    'is_sale' => 1,
-                    'lock' => 0,
-                ])->whereNotIn('uid', [$user['id']])->first();
-                if ($releaseObj == null) {
-                    return $this->error("没有宠物可以领取");
-                }
-
-                $price = $releaseObj->price;
-                $card_sell_id = $releaseObj->id;
-                $release_uid = $releaseObj->uid;
-                $release_recording_id = $releaseObj->recording_id;
-
-
-                $yuyue = Recording::RecordingFirst([
-                    'card_id' => $card['id'],
-                    'uid' => $user->id,
-                    'type' => $type,
-                ]);
-                if ($yuyue != null) {
-                    return $this->error("您已经领取过了", "", $yuyue);
-                }
-
-                $recording = Recording::InsertRecording($card, [
-                    'card_sell_id' => $card_sell_id,
-                    'release_uid' => $release_uid,
-                    'uid' => $user->id,
-                    'batch_id' => $batchid,
-                    'price' => $price,
-                    'deduct_credit' => $paycredit,
-                    'deduct_amount' => $pay_money,
-                    'type' => $type,//抢购
-                ]);
-
-
-                CardSell::where("id", $card_sell_id)->update(['lock' => 1]);
-                Recording::where("id", $release_recording_id)->update(['transfer_status' => 2]);
-
-                //扣钱
-                $remark = "用户" . $user->name . "参与领养【{$card['id']}】" . $card['name'] . "，花费" . $pay_money . $paycredit;
-                User::CurrencyChange($user->id, $paycredit, -$pay_money, $remark);
-            }
-            if (!$recording) {
-                return $this->error("领养失败");
-            }
-            //当天加锁 24 小时失效
-            Cache::put($cache_key, $cache_value, $cache_ttl);
-            //定时访问用
-            Cookie::queue('batchcardid_' . $card['id'], $batchid);
-            return $this->success("领养成功", "", ['cardid' => $card['id']]);
-        } catch (\Exception $exception) {
-            Log::error($exception);
-            return $this->error("领养失败");
+        if (Cache::has($cache_key)) {
+            return $this->error("您已经领养过了");
         }
+
+        try {
+            $result = \DB::transaction(function () use ($card, $user, $cardsell_id, $paycredit, $pay_money, $type, $cache_key, $carbon) {
+                $lock = Cache::lock($cache_key . ":lock", 10);
+                if (!$lock->get()) {
+                    throw new \RuntimeException("请求过于频繁，请稍后重试");
+                }
+
+                try {
+                    $ymd = $carbon->format('Ymd');
+
+                    // 同一用户同卡同日只允许一个抢购记录
+                    $existing = Recording::where([
+                        'card_id' => $card['id'],
+                        'uid' => $user->id,
+                        'ymd' => $ymd,
+                        'type' => $type,
+                    ])->lockForUpdate()->first();
+                    if ($existing != null) {
+                        return ['error' => '您已经领取过了', 'data' => $existing];
+                    }
+
+                    $cycle = $carbon->format("YmdH") . "-" . $card['id'];
+                    $batchid = Batche::installOneId($cycle);
+
+                    // 已预约用户：优先转入本批次
+                    $yuyue = Recording::where([
+                        'card_id' => $card['id'],
+                        'uid' => $user->id,
+                        'ymd' => $ymd,
+                        'batch_id' => 0,
+                        'type' => 1,
+                    ])->lockForUpdate()->first();
+
+                    if ($yuyue != null) {
+                        $sellQuery = CardSell::where([
+                            'card_id' => $card['id'],
+                            'is_sale' => 1,
+                            'lock' => 0,
+                        ])->where('uid', '!=', $user->id);
+
+                        $releaseObj = null;
+                        if (!empty($yuyue->card_sell_id)) {
+                            $releaseObj = (clone $sellQuery)->where('id', $yuyue->card_sell_id)->lockForUpdate()->first();
+                        }
+                        if ($releaseObj == null) {
+                            $releaseObj = $sellQuery->orderBy('id', 'asc')->lockForUpdate()->first();
+                        }
+                        if ($releaseObj == null) {
+                            return ['error' => '没有宠物可以领取'];
+                        }
+
+                        Recording::where('id', $yuyue->id)->update([
+                            'card_sell_id' => $releaseObj->id,
+                            'release_uid' => $releaseObj->uid,
+                            'batch_id' => $batchid,
+                        ]);
+                        CardSell::where('id', $releaseObj->id)->update(['lock' => 1]);
+                        if (!empty($releaseObj->recording_id)) {
+                            Recording::where("id", $releaseObj->recording_id)->update(['transfer_status' => 2]);
+                        }
+
+                        return ['ok' => true, 'batchid' => $batchid, 'cardid' => $card['id']];
+                    }
+
+                    // 非预约用户：直接抢购（锁定指定卖单）
+                    $releaseObj = CardSell::where([
+                        'id' => $cardsell_id,
+                        'card_id' => $card['id'],
+                        'is_sale' => 1,
+                        'lock' => 0,
+                    ])->where('uid', '!=', $user->id)->lockForUpdate()->first();
+                    if ($releaseObj == null) {
+                        return ['error' => '没有宠物可以领取'];
+                    }
+
+                    $recording = Recording::InsertRecording($card, [
+                        'card_sell_id' => $releaseObj->id,
+                        'release_uid' => $releaseObj->uid,
+                        'uid' => $user->id,
+                        'batch_id' => $batchid,
+                        'price' => $releaseObj->price,
+                        'deduct_credit' => $paycredit,
+                        'deduct_amount' => $pay_money,
+                        'type' => $type,//抢购
+                    ]);
+                    if (!$recording) {
+                        throw new \RuntimeException('领养失败');
+                    }
+
+                    CardSell::where("id", $releaseObj->id)->update(['lock' => 1]);
+                    if (!empty($releaseObj->recording_id)) {
+                        Recording::where("id", $releaseObj->recording_id)->update(['transfer_status' => 2]);
+                    }
+
+                    $remark = "用户" . $user->name . "参与领养【{$card['id']}】" . $card['name'] . "，花费" . $pay_money . $paycredit;
+                    $usermoney = User::CurrencyChange($user->id, $paycredit, -$pay_money, $remark);
+                    if (!$usermoney) {
+                        throw new \RuntimeException('扣款失败');
+                    }
+
+                    return ['ok' => true, 'batchid' => $batchid, 'cardid' => $card['id']];
+                } finally {
+                    optional($lock)->release();
+                }
+            });
+        } catch (\Exception $exception) {
+            Log::warning('snapup failed: ' . $exception->getMessage(), ['uid' => $user->id, 'card_id' => $card['id'] ?? 0]);
+            return $this->error($exception->getMessage() ?: "领养失败");
+        }
+
+        if (!empty($result['error'])) {
+            return $this->error($result['error'], null, $result['data'] ?? '');
+        }
+
+        Cache::put($cache_key, $cache_value, $cache_ttl);
+        Cookie::queue('batchcardid_' . $card['id'], $result['batchid']);
+        return $this->success("领养成功", "", ['cardid' => $result['cardid']]);
     }
 
     /**
