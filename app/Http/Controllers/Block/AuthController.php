@@ -29,26 +29,35 @@ class AuthController extends BaseController
             $validator = Validator::make($inputs, [
                 'username' => 'required|regex:/^1[0-9]{10}$/',
                 'code' => 'required',
-                'password1' => 'required',
-                'password2' => 'required',
+                'password1' => 'required|min:6',
+                'password2' => 'required|same:password1',
                 'codekey' => 'required',
             ],[
                 'username.required'=>"手机号未填写",
                 'username.regex'=>"手机号不合法",
                 'code.required'=>'验证码未填写',
                 'password1.required'=>'密码未填写',
+                'password1.min'=>'密码至少6位',
                 'password2.required'=>'确认密码未填写',
+                'password2.same'=>'两次密码不一致',
                 'codekey.required'=>'非法入侵',
             ]);
             $error = $validator->errors()->first();
             if ($error){
                 return $this->error($error);
             }
-            $cachecode = Cache::get($inputs['codekey']);
+
+            // 验证码缓存 key 必须与当前手机号绑定，防止用其他手机号的验证码重置密码
+            $expectedKey = "sendcode_" . $inputs['username'];
+            if (!hash_equals($expectedKey, (string) $inputs['codekey'])) {
+                return $this->error("非法入侵");
+            }
+
+            $cachecode = Cache::get($expectedKey);
             if($cachecode == null){
                 return $this->error("验证码已过期");
             }
-            if($cachecode != $inputs['code']){
+            if(!hash_equals((string) $cachecode, (string) $inputs['code'])){
                 return $this->error("验证码填写有误");
             }
 
@@ -61,6 +70,8 @@ class AuthController extends BaseController
             User::where("id",$info->id)->update([
                 'password'=>PwdEncrypt($inputs['password1'])
             ]);
+            // 验证码一次性使用
+            Cache::forget($expectedKey);
             return $this->success("修改成功",route("block.Auth.login"));
         }
         return view("auth.pwd");

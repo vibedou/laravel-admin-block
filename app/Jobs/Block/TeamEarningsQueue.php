@@ -80,10 +80,16 @@ class TeamEarningsQueue implements ShouldQueue
         if (empty($fenxiao) || !$amount || !$currency) {
             return null;
         }
-        if (count($fenxiao) > 0) {
-            $much = $amount * ($fenxiao[$user['root'] - 1]['scale'] / 100);
-            User::CurrencyChange($user['id'], $currency, $much, "第".$user['root']."级返佣收益");
+        $level = (int) ($user['root'] ?? 0);
+        if (!is_array($fenxiao) || $level < 1 || !isset($fenxiao[$level - 1]['scale'])) {
+            return null;
         }
+
+        $much = $amount * ((float) $fenxiao[$level - 1]['scale'] / 100);
+        if (abs($much) < 0.0000001) {
+            return null;
+        }
+        User::CurrencyChange($user['id'], $currency, $much, "第" . $level . "级返佣收益");
         return true;
     }
 

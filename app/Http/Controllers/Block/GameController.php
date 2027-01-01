@@ -8,6 +8,8 @@ use App\Models\User;
 use App\Models\UserSign;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 class GameController extends BaseController
 {
@@ -76,41 +78,75 @@ class GameController extends BaseController
             return $this->error("还没实名认证审核");
         }
         $user = $this->user->user();
-        if ($user->$paycurrency < $this->needmoney) {
-            return $this->error("成就点余额不足，无法抽奖!");
+
+        $lock = Cache::lock("lottery_user_" . $user->id, 10);
+        if (!$lock->get()) {
+            return $this->error("请求过于频繁，请稍后重试");
         }
-        $info = $this->prize[$lottery_id - 1];
-        $remark = "用户" . $user->name . "参与抽奖，花费" . $this->needmoney . $paycurrency;
-        $usermoney = User::CurrencyChange($user->id, $paycurrency, -($this->needmoney), $remark);
-        $log = LotteryLog::insert([
-            'uid' => $user->id,
-            'phone' => $user->phone,
-            'prizename' => $info['name'],
-            'deduct_credit' => $paycurrency,
-            'deduct_amount' => $this->needmoney,
-            'created_at' => date('Y-m-d H:i:s'),
-        ]);
-        if (!$log || !$usermoney) {
-            return $this->error("参与失败，重新参与");
+
+        try {
+            $ok = DB::transaction(function () use ($user, $paycurrency, $lottery_id) {
+                $lockedUser = User::where('id', $user->id)->lockForUpdate()->first();
+                if (!$lockedUser || (float) $lockedUser->$paycurrency < $this->needmoney) {
+                    return false;
+                }
+
+                $info = $this->prize[$lottery_id - 1];
+                $remark = "用户" . $user->name . "参与抽奖，花费" . $this->needmoney . $paycurrency;
+                $usermoney = User::CurrencyChange($user->id, $paycurrency, -($this->needmoney), $remark);
+                $log = LotteryLog::insert([
+                    'uid' => $user->id,
+                    'phone' => $user->phone,
+                    'prizename' => $info['name'],
+                    'deduct_credit' => $paycurrency,
+                    'deduct_amount' => $this->needmoney,
+                    'created_at' => date('Y-m-d H:i:s'),
+                ]);
+
+                return $log && $usermoney;
+            });
+        } finally {
+            optional($lock)->release();
         }
-        return $this->success("抽奖成功", "", $info);
+
+        if (!$ok) {
+            return $this->error("成就点余额不足或参与失败，请重试!");
+        }
+        return $this->success("抽奖成功", "", $this->prize[$lottery_id - 1]);
     }
 
-    public function sign(Request $request){
+    public function sign(Request $request)
+    {
         $user = $this->user->user();
-        $count = UserSign::where([
-            'uid'=>$user->id,
-            'ymd'=>Carbon::now()->format("Ymd")
-        ])->count();
-        if($count > 0){
+        $ymd = Carbon::now()->format("Ymd");
+        $lock = Cache::lock("sign_user_" . $user->id . "_" . $ymd, 10);
+        if (!$lock->get()) {
+            return $this->error("请求过于频繁，请稍后重试");
+        }
+
+        try {
+            $created = DB::transaction(function () use ($user) {
+                $count = UserSign::where([
+                    'uid' => $user->id,
+                    'ymd' => Carbon::now()->format("Ymd")
+                ])->count();
+                if ($count > 0) {
+                    return false;
+                }
+                UserSign::create([
+                    'uid' => $user->id,
+                    'source' => 0,//自己签到
+                    'status' => 0,
+                ]);
+                return true;
+            });
+        } finally {
+            optional($lock)->release();
+        }
+
+        if (!$created) {
             return $this->error("您已经签到过了");
         }
-        UserSign::create([
-            'uid'=>$user->id,
-            'source'=>0,//自己签到
-            'status'=>0,
-        ]);
         return $this->success("签到成功");
     }
-
 }

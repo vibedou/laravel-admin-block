@@ -128,7 +128,7 @@ if (!function_exists("SendBlockRecordNotice")) {
 if (!function_exists("SendCode")) {
     function SendPhoneCode($phone, $code)
     {
-        $content = '您的验证码是:' . $code . '验证码5分钟后过期，请您及时验证！';
+        $content = '您的验证码是:' . $code . '验证码1分钟内有效，请您及时验证！';
         return SendSMS($phone, $content);
     }
 }
