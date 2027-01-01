@@ -9,7 +9,6 @@ use App\Models\Block\CardSell;
 use App\Models\Block\Recording;
 use App\Models\User;
 use Carbon\Carbon;
-use Illuminate\Support\Facades\Session;
 
 class BlockService
 {
@@ -65,22 +64,70 @@ class BlockService
             'adopt_price', 'profit_day', 'profit_rate',
             'bestow1', 'bestow3'
         ])->get();
-        if ($list == null) {
+        if ($list == null || $list->isEmpty()) {
             return [];
         }
-        $cardlist = $list->toArray();
-        foreach ($cardlist as $k => $card) {
-            $item['id'] = $card['id'];
-            $item['name'] = $card['name'];
-            $item['begin_time'] = $card['begin_time'];
-            $item['end_time'] = $card['end_time'];
+
+        $authUser = $this->user ? $this->user->user() : null;
+        $uid = $authUser ? $authUser->id : 0;
+        $cards = $list->toArray();
+        $cardIds = array_column($cards, 'id');
+        $ymd = Carbon::now()->format('Ymd');
+
+        $sellMap = [];
+        $sellQuery = CardSell::select(['id', 'card_id'])
+            ->whereIn('card_id', $cardIds)
+            ->where('is_sale', 1)
+            ->where('lock', 0);
+        if ($uid) {
+            $sellQuery->where('uid', '!=', $uid);
+        }
+        foreach ($sellQuery->get() as $sell) {
+            if (!isset($sellMap[$sell->card_id])) {
+                $sellMap[$sell->card_id] = $sell->id;
+            }
+        }
+
+        $reservedMap = [];
+        $winningMap = [];
+        if ($uid && !empty($cardIds)) {
+            $reserved = Recording::select(['card_id'])
+                ->where('uid', $uid)
+                ->where('ymd', $ymd)
+                ->where('type', 1)
+                ->where('winbidding', 0)
+                ->whereIn('card_id', $cardIds)
+                ->get();
+            foreach ($reserved as $row) {
+                $reservedMap[$row->card_id] = true;
+            }
+
+            $winning = Recording::select(['card_id'])
+                ->where('uid', $uid)
+                ->where('ymd', $ymd)
+                ->where('winbidding', 1)
+                ->where('userhave', 0)
+                ->whereIn('card_id', $cardIds)
+                ->get();
+            foreach ($winning as $row) {
+                $winningMap[$row->card_id] = true;
+            }
+        }
+
+        $cardlist = [];
+        foreach ($cards as $card) {
+            $item = $card;
             $item['begin_time_int'] = strtotime($card['begin_time']);
             $item['end_time_int'] = strtotime($card['end_time']);
             $item['pic'] = $this->FullImage($card['pic']);
-            $item['cardsell_id'] = $this->GetCardReleaseUser($card);
-            $item['statusinfo'] = $this->CardStatusInfo($item);
+            $item['cardsell_id'] = $sellMap[$card['id']] ?? 0;
+            $item['statusinfo'] = $this->CardStatusInfo(
+                $item,
+                !empty($reservedMap[$card['id']]),
+                !empty($winningMap[$card['id']])
+            );
             $item['htmlinfo'] = $this->HtmlInfoNode($card);
-            $cardlist[$k] = $item;
+            $cardlist[] = $item;
         }
         return $cardlist;
     }
@@ -95,7 +142,7 @@ class BlockService
         $html = "<div>价值:<span>{$jiazhi}</span></div>"
             . "<div>领养时间:<span>{$lingyangshijian}</span></div>"
             . "<div>预约/即抢领养积分:<span>{$jifen}</span></div>"
-            . "<div>预约/即抢领养积分:<span>{$heyue}</span></div>"
+            . "<div>智能合约收益:<span>{$heyue}</span></div>"
             . "<div>等级:<span>{$dengji}</span></div>"
             . $this->wahtml($card);
         return $html;
@@ -107,7 +154,7 @@ class BlockService
         $shouyicredit = CardBestow2credit();
         foreach ($shouyicredit as $b => $c) {
             $cc = CreditChinese($c);
-            $baifen = $card[$b];
+            $baifen = $card[$b] ?? 0;
             $wahtml .= "<div>可挖{$cc}:<span>{$baifen}</span></div>";
         }
         return $wahtml;
@@ -123,76 +170,37 @@ class BlockService
      * @param $card
      * @return array
      */
-    public function CardStatusInfo(&$card)
+    public function CardStatusInfo(&$card, $hasReserved = false, $hasWinning = false)
     {
 
         $now = Carbon::now();
-        $begin_time_timestamp = Carbon::parse($card['begin_time'])->timestamp;
-        $end_time_timestamp = Carbon::parse($card['end_time'])->timestamp;
-        // 可以领取的时间差
+        $begin = Carbon::parse($card['begin_time']);
+        $end = Carbon::parse($card['end_time']);
+        $begin_time_timestamp = $begin->timestamp;
+        $end_time_timestamp = $end->timestamp;
         $keyilingqu = $now->timestamp >= $begin_time_timestamp && $now->timestamp <= $end_time_timestamp;
         $b_surplus = $begin_time_timestamp - $now->timestamp;
         $e_surplus = $now->timestamp - $end_time_timestamp;
 
-        $statusint = 0;
+        $statusint = 1; // 预约
         $daojishi = 90;
-
-
-        $yuyueHourminute = 60;
-        $s = Carbon::now()->startOfHour();
-        $e = Carbon::now()->startOfHour()->addMinute($yuyueHourminute);
-        $yuyuetedingshijian = $now->timestamp >= $s->timestamp && $now->timestamp <= $e->timestamp;
-
         $info = '';
 
-        if ($b_surplus > 0) {
-            //预约
-            $statusint = 1;
-        }
-        if ($b_surplus <= $daojishi) {
-            //(倒计时)
-            $statusint = 2;
-        }
-        //进入可以领养的时间范围内
-        if ($b_surplus < 0) {
-            //领养
-            $statusint = 3;
-            if ($e_surplus >= 0 || !$card['cardsell_id'] ) {
-                //繁殖中
-                $info = "结束时间后";
-                $statusint = 4;
+        if ($now->lt($begin)) {
+            $statusint = $b_surplus <= $daojishi ? 2 : 1;
+        } elseif ($now->betweenIncluded($begin, $end)) {
+            $statusint = empty($card['cardsell_id']) ? 4 : 3;
+            if ($statusint === 4) {
+                $info = '暂无可领养';
             }
-        }
-        if ($now->timestamp >= $end_time_timestamp) {
-//        if ($now->timestamp >= $end_time_timestamp || !$card['cardsell_id']) {
-            //繁殖中
+        } else {
             $statusint = 4;
-            $info = "现在时间大于结束时间";
+            $info = '已结束';
         }
 
-        //预约过的显示待领取
-        $yuyueRecording = Recording::where([
-            'card_id' => $card['id'],
-            'uid' => $this->user->id(),
-            'ymd' => Carbon::now()->format("Ymd"),
-            'type' => 1,
-            'winbidding' => 0,
-        ])->count();
-        //中标
-        $winrecordingcount = Recording::where([
-            'card_id' => $card['id'],
-            'uid' => $this->user->id(),
-            'ymd' => Carbon::now()->format("Ymd"),
-            'winbidding' => 1,
-            'userhave' => 0,
-        ])->count();
-
-        // 预约/中标 显示待领养
-        if ($yuyueRecording  || $winrecordingcount) {
-            $statusint = 5;
-            if($keyilingqu){
-                $statusint = 3;
-            }
+        // 预约/中标 显示待领养；可领养时间内优先可领养
+        if (($hasReserved || $hasWinning) && $statusint !== 4) {
+            $statusint = $keyilingqu ? 3 : 5;
         }
 
         return [
@@ -212,12 +220,16 @@ class BlockService
      */
     public function GetCardReleaseUser($card)
     {
-        $user = $this->user->user()->toArray();
-        $usersell = CardSell::inRandomOrder()->select(['id'])->where([
+        $authUser = $this->user ? $this->user->user() : null;
+        $query = CardSell::inRandomOrder()->select(['id'])->where([
             'card_id' => $card['id'],
             'is_sale' => 1,
             'lock' => 0,
-        ])->whereNotIn('uid', [$user['id']])->first();
+        ]);
+        if ($authUser) {
+            $query->where('uid', '!=', $authUser->id);
+        }
+        $usersell = $query->first();
         if ($usersell == null) {
             return 0;
         }

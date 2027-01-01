@@ -98,71 +98,81 @@ class HomeController extends BaseController
     function reservation($card)
     {
         $paycredit = "credit2";
-        // 1  预约
-        //$type = request()->input("type");
-
-        $cardsell_id = \request()->input("cardsell_id");
+        $cardsell_id = (int) \request()->input("cardsell_id");
         $type = 1;
         $carbon = Carbon::now();
-        try {
-            $user = $this->user->user();
-            $cache_key = $carbon->format("Ymd") . "_type_" . $type . "_cardid_" . $card['id'] . "_uid_" . $user->id;
-            $cache_value = $card['id'] . "-" . $user->id;
-            $cache_ttl = 24 * 60;
-            $pay_money = $card['reserve_price'];
-            if (Cache::has($cache_key)) {
-                return $this->error("您已经预约过了");
-            }
+        $user = $this->user->user();
+        $cache_key = $carbon->format("Ymd") . "_type_" . $type . "_cardid_" . $card['id'] . "_uid_" . $user->id;
+        $cache_value = $card['id'] . "-" . $user->id;
+        $cache_ttl = 24 * 60;
+        $pay_money = (float) $card['reserve_price'];
 
-            $releaseObj = CardSell::where([
-                'id' => $cardsell_id,
-                'card_id' => $card['id'],
-                'is_sale' => 1,
-                'lock' => 0,
-            ])->whereNotIn('uid', [$user['id']])->first();
-
-
-            if ($releaseObj == null) {
-                return $this->error("没有宠物可以领取");
-            }
-
-            $price = $releaseObj->price;
-            $card_sell_id = $releaseObj->id;
-            $release_uid = $releaseObj->uid;
-            $release_recording_id = $releaseObj->recording_id;
-
-            $yuyue = Recording::RecordingFirst([
-                'card_id' => $card['id'],
-                'uid' => $user->id,
-                'type' => $type,
-                'batch_id' => 0,
-            ]);
-            if ($yuyue != null) {
-                return $this->error("您已经预约过了", "", $yuyue);
-            }
-            $recordingid = Recording::InsertRecording($card, [
-                'card_sell_id' => $card_sell_id,
-                'release_uid' => $release_uid,
-                'uid' => $user->id,
-                'batch_id' => 0,
-                'price' => $price,
-                'deduct_credit' => $paycredit,
-                'deduct_amount' => $pay_money,
-                'type' => $type,
-            ]);
-
-            $remark = "用户" . $user->name . "参与预约【{$card['id']}】" . $card['name'] . "，花费" . $pay_money . $paycredit;
-            $usermoney = User::CurrencyChange($user->id, $paycredit, -$pay_money, $remark);
-            if (!$recordingid || !$usermoney) {
-                return $this->error("预约失败");
-            }
-            //24 小时失效
-            Cache::put($cache_key, $cache_value, $cache_ttl);
-            return $this->success("预约成功");
-        } catch (\Exception $e) {
-            Log::error($e);
-            return $this->error("预定失败");
+        if (Cache::has($cache_key)) {
+            return $this->error("您已经预约过了");
         }
+
+        try {
+            $result = \DB::transaction(function () use ($card, $user, $cardsell_id, $paycredit, $pay_money, $type, $cache_key) {
+                $lock = Cache::lock($cache_key . ":lock", 10);
+                if (!$lock->get()) {
+                    throw new \RuntimeException("请求过于频繁，请稍后重试");
+                }
+
+                try {
+                    $yuyue = Recording::where([
+                        'card_id' => $card['id'],
+                        'uid' => $user->id,
+                        'ymd' => Carbon::now()->format("Ymd"),
+                        'type' => $type,
+                        'batch_id' => 0,
+                    ])->lockForUpdate()->first();
+                    if ($yuyue != null) {
+                        return ['error' => '您已经预约过了', 'data' => $yuyue];
+                    }
+
+                    $releaseObj = CardSell::where([
+                        'id' => $cardsell_id,
+                        'card_id' => $card['id'],
+                        'is_sale' => 1,
+                        'lock' => 0,
+                    ])->where('uid', '!=', $user->id)->lockForUpdate()->first();
+                    if ($releaseObj == null) {
+                        return ['error' => '没有宠物可以领取'];
+                    }
+
+                    $recordingid = Recording::InsertRecording($card, [
+                        'card_sell_id' => $releaseObj->id,
+                        'release_uid' => $releaseObj->uid,
+                        'uid' => $user->id,
+                        'batch_id' => 0,
+                        'price' => $releaseObj->price,
+                        'deduct_credit' => $paycredit,
+                        'deduct_amount' => $pay_money,
+                        'type' => $type,
+                    ]);
+
+                    $remark = "用户" . $user->name . "参与预约【{$card['id']}】" . $card['name'] . "，花费" . $pay_money . $paycredit;
+                    $usermoney = User::CurrencyChange($user->id, $paycredit, -$pay_money, $remark);
+                    if (!$recordingid || !$usermoney) {
+                        throw new \RuntimeException('预约失败');
+                    }
+
+                    return ['ok' => true];
+                } finally {
+                    optional($lock)->release();
+                }
+            });
+        } catch (\Exception $e) {
+            Log::warning('reservation failed: ' . $e->getMessage(), ['uid' => $user->id, 'card_id' => $card['id']]);
+            return $this->error($e->getMessage() ?: "预定失败");
+        }
+
+        if (!empty($result['error'])) {
+            return $this->error($result['error'], null, $result['data'] ?? '');
+        }
+
+        Cache::put($cache_key, $cache_value, $cache_ttl);
+        return $this->success("预约成功");
     }
 
     /**

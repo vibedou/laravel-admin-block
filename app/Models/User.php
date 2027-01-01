@@ -145,9 +145,16 @@ class User extends AuthUser implements Authenticatable
             throw new \InvalidArgumentException("变动金额不能为0");
         }
 
-        return DB::transaction(function () use ($uid, $credit, $much, $remark) {
+        $callback = function () use ($uid, $credit, $much, $remark) {
             return self::applyCurrencyChange($uid, $credit, $much, $remark);
-        });
+        };
+
+        // 兼容外层已开启事务的场景，避免嵌套事务导致提交/回滚边界混乱
+        if (DB::transactionLevel() > 0) {
+            return $callback();
+        }
+
+        return DB::transaction($callback);
     }
 
     /**
